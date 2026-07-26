@@ -7,6 +7,7 @@
 #include "world/level/tile/nether_portal.h"
 #include "client/player/player_state.h"
 #include "world/entity/player.h"
+#include "world/entity/local_player.h"
 
 #include <string.h>
 #include <stdio.h>
