@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [ main, nether-fixes ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: pspdev/pspdev:latest
+    steps:
+      - name: Install helpers
+        run: apk add --no-cache nodejs git zip
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          export PSPDEV=/usr/local/pspdev
+          export PATH="$PSPDEV/bin:$PATH"
+          make clean && make
+
+      - name: Package (EBOOT.PBP + data/)
+        run: |
+          export PSPDEV=/usr/local/pspdev
+          export PATH="$PSPDEV/bin:$PATH"
+          make dist
+          mv build MCPSP
+          zip -r MCPSP.zip MCPSP
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MCPSP
+          path: MCPSP.zip
+
+      - name: Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: MCPSP.zip
