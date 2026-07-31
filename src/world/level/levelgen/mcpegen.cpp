@@ -1,6 +1,7 @@
 #include "world/level/levelgen/mcpegen.h"
 #include "world/level/levelgen/features.h"
 #include "world/level/levelgen/caves.h"
+#include "world/level/levelgen/gen_features.h"
 #include "world/level/levelgen/PerlinNoise.h"
 #include "world/level/world.h"
 
@@ -162,7 +163,8 @@ void McpeGen::prepareChunk(World* w, int chunkX, int chunkZ) {
                             if (val > 0)        id = BLOCK_STONE;
                             else if (gy < 64)   id = (temp < 0.5f && gy >= 63) ? BLOCK_ICE : BLOCK_CALM_WATER;
                             else                id = BLOCK_AIR;
-                            w->blocks[(gx * WORLD_D + gz) * WORLD_H + gy] = id;
+
+                            blockPut(w, gx, gy, gz, id);
 
                             val += vala;
                         }
@@ -203,8 +205,11 @@ void McpeGen::buildSurfacesChunk(World* w, int chunkX, int chunkZ) {
             unsigned char material = bMat;
 
             int gx = chunkX * 16 + x, gz = chunkZ * 16 + z;
+
+            unsigned char col[WORLD_H];
+            blockColumnGet(w, gx, gz, col);
             for (int y = 127; y >= 0; y--) {
-                unsigned char* cell = &w->blocks[(gx * WORLD_D + gz) * WORLD_H + y];
+                unsigned char* cell = &col[y];
 
                 if (y <= random.nextInt(5)) {
                     *cell = BLOCK_BEDROCK;
@@ -238,6 +243,7 @@ void McpeGen::buildSurfacesChunk(World* w, int chunkX, int chunkZ) {
                     }
                 }
             }
+            blockColumnPut(w, gx, gz, col);
         }
     }
 }
@@ -321,7 +327,8 @@ void McpeGen::postProcessChunk(World* w, int chunkX, int chunkZ) {
     snowCap(w, chunkX, chunkZ, mTemp);
 }
 
-void worldGenerateMCPE(World* w, long seed) {
+void worldGenerateMCPE(World* w, long seed, int genMask) {
+    const bool doCaves = genFeatureEnabled(genMask, GEN_FEATURE_CAVES);
     McpeGen* g = new McpeGen(seed);
     int totalChunks = WORLD_CHUNKS_X * WORLD_CHUNKS_Z;
     int doneChunks = 0;
@@ -332,7 +339,8 @@ void worldGenerateMCPE(World* w, long seed) {
         g->computeBiome(cx, cz);
         g->prepareChunk(w, cx, cz);
         g->buildSurfacesChunk(w, cx, cz);
-        caveFeature(w, seed, cx, cz);
+
+        if (doCaves) caveFeature(w, seed, cx, cz);
 
         doneChunks++;
         g_terrainProgress = (doneChunks * 50) / totalChunks;

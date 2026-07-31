@@ -8,21 +8,26 @@ OBJS = \
 	src/world/entity/player.o \
 	src/world/entity/local_player.o \
 	src/world/level/tile/tile.o \
+	src/world/level/tile/material.o \
+	src/world/level/tile/tile_shapes.o \
 	src/client/renderer/render.o \
 	src/client/renderer/particle.o \
 	src/client/renderer/water_anim.o \
+	src/client/renderer/portal_anim.o \
 	src/client/renderer/item_hand.o \
 	src/client/renderer/item_model.o \
 	src/client/gui/gen_screen.o \
 	src/client/gui/hud.o \
 	src/client/gui/inventory_ui.o \
-	src/client/gui/screens/menu_common.o \
+	src/client/gui/screens/menu_common.o src/client/gui/screens/panorama.o \
+	src/client/gui/screens/screen.o \
 	src/client/gui/screens/screen_title.o \
 	src/client/gui/screens/screen_worlds.o \
+	src/client/gui/screens/world_icons.o \
 	src/client/gui/screens/screen_delete.o \
 	src/client/gui/screens/screen_create.o \
 	src/client/gui/screens/screen_join.o \
-	src/client/gui/screens/screen_joinip.o \
+	src/client/gui/screens/screen_addserver.o \
 	src/client/gui/screens/screen_options.o \
 	src/client/gui/screens/screen_pause.o \
 	src/client/gui/screens/screen_dead.o \
@@ -38,7 +43,6 @@ OBJS = \
 	src/world/level/tile/entity/furnace_tile_entity.o \
 	src/world/level/tile/entity/reactor_tile_entity.o \
 	src/world/level/tile/nether_reactor_pattern.o \
-	src/world/level/tile/nether_portal.o \
 	src/client/gui/screens/screen_sign.o \
 	src/gpu/gu.o \
 	src/gpu/texture.o \
@@ -49,10 +53,12 @@ OBJS = \
 	src/platform/png_loader.o \
 	src/platform/malloc_lock.o \
 	src/platform/audio/sound.o \
+	src/world/level/storage/external_servers.o \
 	src/world/level/storage/worldlist.o \
 	src/world/level/storage/region_file.o \
 	src/world/level/storage/level_storage.o \
 	src/util/data_io.o \
+	src/util/prof.o \
 	src/nbt/tag.o \
 	src/world/level/chunk/chunk.o \
 	src/world/level/chunk/chunk_build.o \
@@ -70,7 +76,7 @@ OBJS = \
 	src/world/level/tile/entity/tile_entity_factory.o \
 	src/world/item/item.o \
 	src/world/item/item_instance.o \
-	src/world/item/tile_item.o \
+	src/world/item/tile_item.o src/world/item/bucket_item.o \
 	src/world/item/hoe_item.o \
 	src/world/item/seed_item.o \
 	src/world/item/hanging_entity_item.o \
@@ -122,7 +128,7 @@ OBJS = \
 	src/client/renderer/entity/creeper_renderer.o \
 	src/client/renderer/entity/spider_renderer.o \
 	src/client/renderer/entity/player_model.o \
-	src/client/renderer/tileentity/sign_renderer.o \
+	src/client/renderer/tileentity/sign_renderer.o src/client/renderer/tileentity/chest_renderer.o \
 	src/world/inventory/filling_container.o \
 	src/world/inventory/inventory.o \
 	src/client/renderer/tile/mesh_block.o \
@@ -131,13 +137,14 @@ OBJS = \
 	src/client/renderer/level/frustum.o \
 	src/world/level/world.o \
 	src/world/level/dirty.o \
-	src/world/level/dimension_travel.o \
 	src/world/level/raycast.o \
 	src/world/level/explosion.o \
 	src/world/level/light.o \
 	src/world/level/light_store.o \
+	src/world/level/block_store.o \
 	src/client/renderer/level/worldrender.o \
 	src/world/level/liquid.o \
+	src/world/level/dimension_travel.o \
 	src/world/level/leafdecay.o \
 	src/world/level/tile/tile_behavior.o \
 	src/world/level/tile/tile_bush.o \
@@ -146,12 +153,15 @@ OBJS = \
 	src/world/level/tile/tile_support.o \
 	src/world/level/tile/redstone_ore.o \
 	src/world/level/tile/fire.o \
+	src/world/level/tile/nether_portal.o \
 	src/world/level/tile/tile_drops.o \
 	src/world/level/levelgen/Synth.o \
 	src/world/level/levelgen/ImprovedNoise.o \
 	src/world/level/levelgen/PerlinNoise.o \
 	src/world/level/levelgen/biome.o \
 	src/world/level/levelgen/mcpegen.o \
+	src/world/level/levelgen/level_source.o \
+	src/world/level/levelgen/gen_features.o \
 	src/world/level/levelgen/features_common.o \
 	src/world/level/levelgen/feature_tree_oak.o \
 	src/world/level/levelgen/feature_tree_birch.o \
@@ -170,7 +180,14 @@ OBJS = \
 	src/world/level/levelgen/nethergen.o
 
 INCDIR = src
-CFLAGS = -O2 -G0 -Wall
+# -MMD -MP: gcc writes a .d file next to every .o listing the headers that
+# object was built from, and they are pulled in at the bottom of this file.
+# Without them a change to a .h rebuilt NOTHING -- the stale .o files kept the
+# old struct layouts and linked into a binary that was quietly wrong (World
+# grew by 64KB once and every object that wasn't touched still had the old
+# offsets). -MP adds a dummy rule per header so a DELETED header doesn't wedge
+# make with "no rule to make target".
+CFLAGS = -O2 -G0 -Wall -MMD -MP
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 
@@ -191,10 +208,19 @@ PSP_EBOOT_SND0  = $(if $(wildcard $(PRESENT)/SND0.AT3),$(PRESENT)/SND0.AT3,NULL)
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 
+# The header dependencies -MMD generated. After build.mak, so its own rules are
+# already in place; '-include' because they don't exist on the first build.
+-include $(OBJS:.o=.d)
+
 EBOOT_ASSETS := $(filter-out NULL,$(PSP_EBOOT_ICON) $(PSP_EBOOT_ICON1) \
                                   $(PSP_EBOOT_PIC0) $(PSP_EBOOT_PIC1) \
                                   $(PSP_EBOOT_SND0))
 EBOOT.PBP: $(EBOOT_ASSETS)
+
+# build.mak's clean only knows about $(OBJS) and the targets.
+clean: clean-deps
+clean-deps:
+	@rm -f $(OBJS:.o=.d)
 
 dist: EBOOT.PBP
 	@rm -rf build && mkdir -p build/data

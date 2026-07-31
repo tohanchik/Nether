@@ -29,15 +29,14 @@ static float fireBufB[2][16 * 20];
 static float* fireCurrent[2] = { fireBufA[0], fireBufA[1] };
 static float* fireNext[2]    = { fireBufB[0], fireBufB[1] };
 
-static float portalPhase = 0.0f;
-
 static float mthRandom() {
     return (float)rand() / (float)RAND_MAX;
 }
 
 void animateWaterTexture() {
     static float timer = 0.0f;
-    float now = nowSeconds();
+
+    float now = gameSeconds();
     if (now - timer < 0.05f) return;
     timer = now;
 
@@ -209,26 +208,6 @@ void animateWaterTexture() {
     }
 
     sceKernelDcacheWritebackInvalidateRange(&texPixels[16 * texW], 32 * texW * sizeof(unsigned int));
-
-    // Nether portal: a cheap swirling purple/black pattern written straight
-    // into the otherwise-unused atlas cell (col 4, row 11), the same trick
-    // used above for water/lava/fire -- no PNG edits needed.
-    portalPhase += 0.6f;
-    for (int y = 0; y < 16; y++) {
-        for (int x = 0; x < 16; x++) {
-            float v = sinf(x * 0.9f + portalPhase) * cosf(y * 0.9f - portalPhase * 0.7f) +
-                      sinf((x + y) * 0.5f + portalPhase * 1.3f);
-            v = v * 0.35f + 0.5f;
-            if (v < 0.0f) v = 0.0f;
-            if (v > 1.0f) v = 1.0f;
-            int pr = (int)(40 + v * 90);
-            int pg = (int)(v * 40);
-            int pb = (int)(90 + v * 165);
-            unsigned int portalCol = (255u << 24) | ((unsigned)pb << 16) | ((unsigned)pg << 8) | (unsigned)pr;
-            texPixels[(11 * 16 + y) * texW + (4 * 16 + x)] = portalCol;
-        }
-    }
-    sceKernelDcacheWritebackInvalidateRange(&texPixels[176 * texW], 16 * texW * sizeof(unsigned int));
 
     sceKernelDcacheWritebackInvalidateRange(&texPixels[192 * texW],
                                             (256 - 192) * texW * sizeof(unsigned int));

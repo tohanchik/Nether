@@ -3,11 +3,10 @@
 #include "world/level/level.h"
 #include "world/level/storage/level_storage.h"
 #include "world/level/storage/worldlist.h"
-#include "world/level/levelgen/nethergen.h"
 #include "world/level/tile/nether_portal.h"
 #include "client/player/player_state.h"
-#include "world/entity/player.h"
 #include "world/entity/local_player.h"
+#include "world/entity/player.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -21,6 +20,9 @@ void requestDimensionTravel(int targetDim) {
     g_dimensionTravelTarget = targetDim;
     g_dimensionTravelRequested = true;
 }
+
+int activeDimension() { return g_level.w ? g_level.w->dimension : DIM_OVERWORLD; }
+int otherDimension(int dim) { return (dim == DIM_NETHER) ? DIM_OVERWORLD : DIM_NETHER; }
 
 // Remembers the overworld's save directory across trips into the Nether, so a
 // round trip always comes back to the same folder regardless of which
@@ -37,6 +39,7 @@ bool performDimensionTravel(World* w, int targetDim) {
     const char* activeDir = LevelStorage::getActiveDir();
     long seed = LevelStorage::getActiveSeed();
     int gameType = LevelStorage::getActiveGameType();
+    int genMask = LevelStorage::getActiveGenMask();
     char name[64];
     strncpy(name, LevelStorage::getActiveName(), sizeof(name) - 1);
     name[sizeof(name) - 1] = '\0';
@@ -85,20 +88,26 @@ bool performDimensionTravel(World* w, int targetDim) {
         dstDir[sizeof(dstDir) - 1] = '\0';
     }
 
-    // 3. Load it if it already exists, otherwise generate it fresh.
+    // 3. Load it if it already exists, otherwise generate it fresh. A saved
+    // nether folder is loaded even if the world type on record isn't
+    // WORLD_TYPE_NETHER (older saves, or a world that started as flat) --
+    // once a dimension has terrain on disk, that terrain is authoritative
+    // over what a fresh generation would produce.
     bool ok;
     if (LevelStorage::hasSave(dstDir)) {
         long s2; int gt2;
         ok = LevelStorage::load(w, dstDir, &s2, &gt2);
     } else if (targetDim == DIM_NETHER) {
-        ok = netherInitTerrain(w, seed);
+        ok = worldInitTerrain(w, seed, WORLD_TYPE_NETHER);
     } else {
-        ok = worldInitTerrain(w, seed);
+        ok = worldInitTerrain(w, seed, WORLD_TYPE_OLD);
     }
     if (!ok) return false;
     w->dimension = targetDim;
 
-    LevelStorage::setActiveWorld(dstDir, seed, gameType, name);
+    LevelStorage::setActiveWorld(dstDir, seed, gameType, name,
+                                 targetDim == DIM_NETHER ? WORLD_TYPE_NETHER : WORLD_TYPE_OLD,
+                                 genMask);
     worldListTouch(dstDir);
 
     // 4. Find (or build) the portal the player should arrive at.

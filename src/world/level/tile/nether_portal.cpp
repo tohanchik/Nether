@@ -1,5 +1,6 @@
 #include "world/level/tile/nether_portal.h"
 #include "world/level/world.h"
+#include "world/level/chunk/chunk.h"
 #include "world/level/dimension_travel.h"
 #include "world/entity/entity.h"
 #include "world/entity/player.h"
@@ -13,9 +14,10 @@
 #define PORTAL_TRIGGER_TICKS  15
 #define PORTAL_COOLDOWN_TICKS 100
 
-// Largest interior span (in blocks) a portal frame is allowed to have along
-// either axis. Kept well below the world size; a flood fill that grows past
-// this bails out as "not a valid frame" rather than scanning forever.
+// Largest span (in blocks) a portal frame's floor/pillar walk is allowed to
+// take along either axis before giving up. Keeps a malformed or missing frame
+// from scanning forever; well below the world size so it never matters for a
+// real frame.
 #define PORTAL_MAX_SPAN 21
 
 void NetherPortalTile::entityInside(World* w, int x, int y, int z, Entity* e) {
@@ -39,9 +41,12 @@ void NetherPortalTile::entityInside(World* w, int x, int y, int z, Entity* e) {
     if (p->inPortalTicks >= PORTAL_TRIGGER_TICKS) {
         p->inPortalTicks = 0;
         p->portalCooldownTicks = PORTAL_COOLDOWN_TICKS;
-        int target = (w->dimension == DIM_NETHER) ? DIM_OVERWORLD : DIM_NETHER;
-        requestDimensionTravel(target);
+        requestDimensionTravel(otherDimension(activeDimension()));
     }
+}
+
+void NetherPortalTile::randomTick(World* w, int x, int y, int z) {
+    checkPortalFrameIntegrity(w, x, y, z);
 }
 
 bool NetherPortalTile::mayPlace(World*, int, int, int, int) { return false; }
@@ -66,91 +71,80 @@ static inline void setPortalAt(World* w, bool alongX, int a, int b, int c) {
     else        worldSetBlockAndData(w, c, b, a, BLOCK_NETHER_PORTAL, axisData);
 }
 
-struct PortalCell { short a, b; };
-
-static bool cellListHas(const PortalCell* list, int n, int a, int b) {
-    for (int i = 0; i < n; i++)
-        if (list[i].a == a && list[i].b == b) return true;
-    return false;
+static inline bool isAirOrPortal(unsigned char id) {
+    return id == BLOCK_AIR || id == BLOCK_NETHER_PORTAL;
 }
 
-// Flood-fills the connected AIR region in-plane starting at (startA, startB).
-// Fails (returns false) if the region grows past PORTAL_MAX_SPAN in either
-// direction, which also caps the work done to a small, bounded amount.
-static bool floodFillInterior(World* w, bool alongX, int c,
-                               int startA, int startB,
-                               PortalCell* cells, int* outCount,
-                               int* minA, int* maxA, int* minB, int* maxB) {
-    static const int DA[4] = {1, -1, 0, 0};
-    static const int DB[4] = {0, 0, 1, -1};
-    const int CAP = PORTAL_MAX_SPAN * PORTAL_MAX_SPAN;
-
-    PortalCell stack[PORTAL_MAX_SPAN * PORTAL_MAX_SPAN];
-    int sp = 0;
-    int n = 0;
-
-    stack[sp].a = (short)startA; stack[sp].b = (short)startB; sp++;
-    *minA = *maxA = startA;
-    *minB = *maxB = startB;
-
-    while (sp > 0) {
-        PortalCell c0 = stack[--sp];
-        if (cellListHas(cells, n, c0.a, c0.b)) continue;
-        if (blockAt(w, alongX, c0.a, c0.b, c) != BLOCK_AIR) continue;
-        if (n >= CAP) return false;
-
-        cells[n].a = c0.a; cells[n].b = c0.b; n++;
-        if (c0.a < *minA) *minA = c0.a;
-        if (c0.a > *maxA) *maxA = c0.a;
-        if (c0.b < *minB) *minB = c0.b;
-        if (c0.b > *maxB) *maxB = c0.b;
-        if ((*maxA - *minA + 1) > PORTAL_MAX_SPAN) return false;
-        if ((*maxB - *minB + 1) > PORTAL_MAX_SPAN) return false;
-
-        for (int d = 0; d < 4; d++) {
-            int na = c0.a + DA[d], nb = c0.b + DB[d];
-            if (!cellListHas(cells, n, na, nb)) {
-                if (sp >= CAP) return false;
-                stack[sp].a = (short)na; stack[sp].b = (short)nb; sp++;
-            }
-        }
-    }
-
-    *outCount = n;
-    return n > 0;
-}
-
+// Walks the frame itself rather than flood-filling the interior: find the
+// floor by walking down through air, find the side pillars by walking left
+// and right along that floor row, then walk upward re-checking both pillars
+// and the top beam. This never looks at anything beyond the obsidian ring, so
+// -- like vanilla -- it works the same whether the portal sits in a tiny nook
+// or in the middle of a huge open cavern.
 static bool tryLightAxis(World* w, bool alongX, int a0, int b0, int c0) {
     static const int DA[4] = {1, -1, 0, 0};
     static const int DB[4] = {0, 0, 1, -1};
-
-    static PortalCell cells[PORTAL_MAX_SPAN * PORTAL_MAX_SPAN];
 
     for (int dir = 0; dir < 4; dir++) {
         int sa = a0 + DA[dir], sb = b0 + DB[dir];
         if (blockAt(w, alongX, sa, sb, c0) != BLOCK_AIR) continue;
 
-        int minA, maxA, minB, maxB, n;
-        if (!floodFillInterior(w, alongX, c0, sa, sb, cells, &n, &minA, &maxA, &minB, &maxB))
-            continue;
-
-        int width = maxA - minA + 1;
-        int height = maxB - minB + 1;
-        if (width < 2 || height < 3) continue;
-        if ((long)width * (long)height != (long)n) continue; // not a filled rectangle
-
-        bool ok = true;
-        for (int a = minA - 1; a <= maxA + 1 && ok; a++) {
-            for (int b = minB - 1; b <= maxB + 1 && ok; b++) {
-                bool border = (a == minA - 1 || a == maxA + 1 || b == minB - 1 || b == maxB + 1);
-                if (!border) continue;
-                if (blockAt(w, alongX, a, b, c0) != BLOCK_OBSIDIAN) ok = false;
-            }
+        // Floor: walk down from the seed cell through air/portal.
+        int bottomB = sb;
+        int steps = 0;
+        while (steps < PORTAL_MAX_SPAN && isAirOrPortal(blockAt(w, alongX, sa, bottomB - 1, c0))) {
+            bottomB--; steps++;
         }
-        if (!ok) continue;
+        if (steps >= PORTAL_MAX_SPAN) continue; // never hit bottom -- not a frame
 
-        for (int i = 0; i < n; i++)
-            setPortalAt(w, alongX, cells[i].a, cells[i].b, c0);
+        // Side pillars: walk left/right along the floor row.
+        int leftA = sa;
+        while (sa - leftA < PORTAL_MAX_SPAN && isAirOrPortal(blockAt(w, alongX, leftA - 1, bottomB, c0)))
+            leftA--;
+        if (sa - leftA >= PORTAL_MAX_SPAN) continue;
+
+        int rightA = sa;
+        while (rightA - sa < PORTAL_MAX_SPAN && isAirOrPortal(blockAt(w, alongX, rightA + 1, bottomB, c0)))
+            rightA++;
+        if (rightA - sa >= PORTAL_MAX_SPAN) continue;
+
+        int width = rightA - leftA + 1;
+        if (width < 2) continue;
+
+        if (blockAt(w, alongX, leftA - 1, bottomB, c0) != BLOCK_OBSIDIAN) continue;
+        if (blockAt(w, alongX, rightA + 1, bottomB, c0) != BLOCK_OBSIDIAN) continue;
+
+        bool floorOk = true;
+        for (int a = leftA; a <= rightA && floorOk; a++)
+            if (blockAt(w, alongX, a, bottomB - 1, c0) != BLOCK_OBSIDIAN) floorOk = false;
+        if (!floorOk) continue;
+
+        // Height: walk up, requiring the interior stays clear across the full
+        // width and both pillars stay obsidian at every row.
+        int height = 0;
+        while (height < PORTAL_MAX_SPAN) {
+            int row = bottomB + height;
+            bool rowOk = true;
+            for (int a = leftA; a <= rightA && rowOk; a++)
+                if (!isAirOrPortal(blockAt(w, alongX, a, row, c0))) rowOk = false;
+            if (rowOk)
+                rowOk = blockAt(w, alongX, leftA - 1, row, c0) == BLOCK_OBSIDIAN &&
+                        blockAt(w, alongX, rightA + 1, row, c0) == BLOCK_OBSIDIAN;
+            if (!rowOk) break;
+            height++;
+        }
+        if (height < 3) continue;
+
+        // Top beam.
+        int topRow = bottomB + height;
+        bool topOk = true;
+        for (int a = leftA; a <= rightA && topOk; a++)
+            if (blockAt(w, alongX, a, topRow, c0) != BLOCK_OBSIDIAN) topOk = false;
+        if (!topOk) continue;
+
+        for (int b = bottomB; b < bottomB + height; b++)
+            for (int a = leftA; a <= rightA; a++)
+                setPortalAt(w, alongX, a, b, c0);
         return true;
     }
     return false;
@@ -161,6 +155,81 @@ bool tryLightNetherPortal(World* w, int x, int y, int z) {
     if (tryLightAxis(w, true, x, y, z)) return true;   // frame in the X/Y plane
     if (tryLightAxis(w, false, z, y, x)) return true;  // frame in the Z/Y plane
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// Frame integrity (extinguish on broken obsidian)
+// ---------------------------------------------------------------------------
+
+// Flood-fills the connected portal blocks starting at (x,y,z) -- bounded by
+// PORTAL_MAX_SPAN in each direction, same as ignition -- and checks whether
+// every cell immediately touching that patch on the plane's left/right/top/
+// bottom is still obsidian. If any of it is missing, the whole connected
+// patch of portal blocks is cleared back to air, matching vanilla's
+// "any frame block gone -> the whole portal goes dark" behavior.
+void checkPortalFrameIntegrity(World* w, int x, int y, int z) {
+    unsigned char data = worldData(w, x, y, z);
+    bool alongX = (data == PORTAL_AXIS_X);
+
+    int a0 = alongX ? x : z;
+    int c0 = alongX ? z : x;
+    int b0 = y;
+
+    // Flood-fill the connected portal patch in-plane.
+    static const int MAXCELLS = PORTAL_MAX_SPAN * PORTAL_MAX_SPAN;
+    int cellA[MAXCELLS], cellB[MAXCELLS];
+    int count = 0;
+    int loA = a0, hiA = a0, loB = b0, hiB = b0;
+
+    int stackA[MAXCELLS], stackB[MAXCELLS];
+    int sp = 0;
+    stackA[sp] = a0; stackB[sp] = b0; sp++;
+
+    while (sp > 0) {
+        sp--;
+        int a = stackA[sp], b = stackB[sp];
+        if (a < a0 - PORTAL_MAX_SPAN || a > a0 + PORTAL_MAX_SPAN) continue;
+        if (b < b0 - PORTAL_MAX_SPAN || b > b0 + PORTAL_MAX_SPAN) continue;
+
+        bool seen = false;
+        for (int i = 0; i < count; i++)
+            if (cellA[i] == a && cellB[i] == b) { seen = true; break; }
+        if (seen) continue;
+
+        if (blockAt(w, alongX, a, b, c0) != BLOCK_NETHER_PORTAL) continue;
+        if (count >= MAXCELLS) break;
+
+        cellA[count] = a; cellB[count] = b; count++;
+        if (a < loA) loA = a; if (a > hiA) hiA = a;
+        if (b < loB) loB = b; if (b > hiB) hiB = b;
+
+        static const int DA[4] = {1, -1, 0, 0};
+        static const int DB[4] = {0, 0, 1, -1};
+        for (int dir = 0; dir < 4 && sp < MAXCELLS - 1; dir++) {
+            stackA[sp] = a + DA[dir]; stackB[sp] = b + DB[dir]; sp++;
+        }
+    }
+    if (count == 0) return;
+
+    bool intact =
+        blockAt(w, alongX, loA - 1, loB, c0) == BLOCK_OBSIDIAN &&
+        blockAt(w, alongX, hiA + 1, loB, c0) == BLOCK_OBSIDIAN &&
+        blockAt(w, alongX, loA - 1, hiB, c0) == BLOCK_OBSIDIAN &&
+        blockAt(w, alongX, hiA + 1, hiB, c0) == BLOCK_OBSIDIAN;
+    for (int a = loA; a <= hiA && intact; a++) {
+        if (blockAt(w, alongX, a, loB - 1, c0) != BLOCK_OBSIDIAN) intact = false;
+        if (blockAt(w, alongX, a, hiB + 1, c0) != BLOCK_OBSIDIAN) intact = false;
+    }
+    for (int b = loB; b <= hiB && intact; b++) {
+        if (blockAt(w, alongX, loA - 1, b, c0) != BLOCK_OBSIDIAN) intact = false;
+        if (blockAt(w, alongX, hiA + 1, b, c0) != BLOCK_OBSIDIAN) intact = false;
+    }
+    if (intact) return;
+
+    for (int i = 0; i < count; i++) {
+        if (alongX) worldSetBlockAndData(w, cellA[i], cellB[i], c0, BLOCK_AIR, 0);
+        else        worldSetBlockAndData(w, c0, cellB[i], cellA[i], BLOCK_AIR, 0);
+    }
 }
 
 // ---------------------------------------------------------------------------

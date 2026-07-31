@@ -16,8 +16,6 @@ DrawVertex* chunkPack(const ChunkVertex* s, int n, int ox, int oy, int oz) {
     return d;
 }
 
-extern int g_diagMode;
-
 float g_relBaseX = 0.0f, g_relBaseY = 0.0f, g_relBaseZ = 0.0f;
 
 #define SEAM_OVERSCALE_OPAQUE (32768.0f / 32753.0f)
@@ -37,18 +35,6 @@ void chunkDrawSection(const ChunkSection* s) {
     if (s->vertexCount <= 0 || !s->mesh) return;
     chunkSetModel(s, SEAM_OVERSCALE_OPAQUE);
     const unsigned int fmt = GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_3D;
-    if (g_diagMode == 2) {
-        int per = (s->vertexCount / 4 / 3) * 3;
-        if (per > 0) {
-            int off = 0;
-            for (int k = 0; k < 3; k++) {
-                sceGumDrawArray(GU_TRIANGLES, fmt, per, 0, s->mesh + off);
-                off += per;
-            }
-            sceGumDrawArray(GU_TRIANGLES, fmt, s->vertexCount - off, 0, s->mesh + off);
-            return;
-        }
-    }
     sceGumDrawArray(GU_TRIANGLES, fmt, s->vertexCount, 0, s->mesh);
 }
 
@@ -70,13 +56,17 @@ void chunkDrawLeavesSection(const ChunkSection* s) {
     }
 }
 
-void chunkDrawNoMipSection(const ChunkSection* s) {
-    if (s->noMipCount > 0 && s->noMip) {
-        chunkSetModel(s, SEAM_OVERSCALE_OPAQUE);
-        sceGumDrawArray(GU_TRIANGLES,
-                        GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_3D,
-                        s->noMipCount, 0, s->noMip);
-    }
+void chunkDrawNoMipSection(const ChunkSection* s, int part) {
+    if (s->noMipCount <= 0 || !s->noMip) return;
+
+    int first = 0, count = s->noMipCount;
+    if (part == NOMIP_NO_LAVA) count = s->noMipLavaStart;
+    else if (part == NOMIP_LAVA) { first = s->noMipLavaStart; count = s->noMipCount - first; }
+    if (count <= 0) return;
+    chunkSetModel(s, SEAM_OVERSCALE_OPAQUE);
+    sceGumDrawArray(GU_TRIANGLES,
+                    GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_3D,
+                    count, 0, s->noMip + first);
 }
 
 void chunkFreeMesh(ChunkMesh* c) {
@@ -87,5 +77,6 @@ void chunkFreeMesh(ChunkMesh* c) {
         if (s->leaves) { free(s->leaves); s->leaves = 0; }
         if (s->noMip)  { free(s->noMip);  s->noMip = 0; }
         s->vertexCount = s->waterCount = s->leavesCount = s->noMipCount = 0;
+        s->noMipLavaStart = 0;
     }
 }

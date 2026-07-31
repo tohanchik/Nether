@@ -3,10 +3,15 @@
 
 struct World;
 
-// Allocates world arrays (like worldInitTerrain) and fills them with a Nether
-// landscape: bedrock ceiling/floor, netherrack shell with open caverns, lava
-// seas below the cavern floor and a scattering of glowstone. Reuses the same
-// resident World buffer the overworld uses -- no extra memory required.
-bool netherInitTerrain(World* w, long seed);
+// Fills the resident World buffer with Beta 1.7.3 nether terrain: the same
+// terrainNoise1/2/3 density-field algorithm used by the overworld generator
+// (ported from ChunkProviderHell173.generateBareTerrain), shaped by a second
+// pair of noise fields (terrainNoise4/5, ported from the same class) that
+// carve the nether's characteristic open caverns and low bedrock ceiling
+// instead of falling off into open sky. A soul sand / gravel patch pass
+// (ported from generateBiomeTerrain) runs on top, followed by the same
+// worm-cave carver already used for the overworld. Reuses the same resident
+// World buffer the overworld uses -- no extra memory required.
+void worldGenerateNether(World* w, long seed, int genMask);
 
 #endif

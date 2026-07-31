@@ -75,22 +75,18 @@ bool worldAllocArrays(World* w) {
 
     memset(w->unsaved, 0, sizeof(w->unsaved));
 
-    w->dimension = DIM_OVERWORLD;
-
-    size_t vol = (size_t)WORLD_W * WORLD_H * WORLD_D;
-    w->blocks = (unsigned char*)malloc(vol);
+    blockAlloc(w);
 
     w->dataCol = (unsigned char**)calloc((size_t)WORLD_W * WORLD_D, sizeof(unsigned char*));
     w->dataPages = 0;
 
     bool lightOk = lightAlloc(w);
     w->heightmap = (unsigned char*)malloc((size_t)WORLD_W * WORLD_D);
-    if (!w->blocks || !w->dataCol || !lightOk || !w->heightmap) {
+    if (!w->dataCol || !lightOk || !w->heightmap) {
 
         worldFree(w);
         return false;
     }
-    memset(w->blocks, 0, vol);
     memset(w->heightmap, 0, (size_t)WORLD_W * WORLD_D);
 
     w->time = 0;
@@ -109,7 +105,7 @@ bool worldAllocArrays(World* w) {
     return true;
 }
 
-bool worldInitTerrain(World* w, long seed) {
+bool worldInitTerrain(World* w, long seed, int worldType) {
     g_terrainProgress = 0;
     g_terrainThreadDone = false;
     if (!worldAllocArrays(w)) return false;
@@ -118,14 +114,15 @@ bool worldInitTerrain(World* w, long seed) {
 #if WORLDGEN_PROFILE
     clock_t t0 = clock();
 #endif
-    worldGenerateMCPE(w, seed);
-    worldSettleLiquids(w);
+
+    levelSourceFor(worldType).buildTerrain(w, seed);
 
     g_terrainProgress = 60;
     worldInitLight(w);
     g_terrainProgress = 90;
 
     w->lightReady = true;
+
     worldPlaceMushrooms(w);
     worldPlaceFlowers(w);
 
@@ -161,7 +158,7 @@ int worldBuildMeshesStep(World* w, int maxChunks) {
 
 static unsigned char columnTop(World* w, int x, int z, int* outY) {
     for (int y = WORLD_H - 1; y >= 0; y--) {
-        unsigned char id = w->blocks[worldIndex(x, y, z)];
+        unsigned char id = worldBlock(w, x, y, z);
         if (id != BLOCK_AIR) { *outY = y; return id; }
     }
     *outY = 0; return BLOCK_AIR;
@@ -170,6 +167,26 @@ static unsigned char columnTop(World* w, int x, int z, int* outY) {
 static bool isValidSpawn(World* w, int x, int z) {
     int ty; unsigned char top = columnTop(w, x, z, &ty);
     return isSolidPhys(top) && top != BLOCK_LEAVES;
+}
+
+void worldValidateSpawn(World* w, int* x, int* y, int* z) {
+    if (*y <= 0) *y = 64;
+    Random random(g_worldSeed);
+    int xs = *x, zs = *z;
+    int guard = 0;
+    while (!isValidSpawn(w, xs, zs) && guard++ < 10000) {
+        xs += random.nextInt(8) - random.nextInt(8);
+        zs += random.nextInt(8) - random.nextInt(8);
+        if (xs < 4) xs += 8;
+        if (xs >= WORLD_W - 4) xs -= 8;
+        if (zs < 4) zs += 8;
+        if (zs >= WORLD_D - 4) zs -= 8;
+    }
+    if (xs != *x || zs != *z) {
+        int ty; columnTop(w, xs, zs, &ty);
+        *y = ty;
+    }
+    *x = xs; *z = zs;
 }
 
 void worldFindSpawn(World* w, int* outX, int* outZ, int* outFeetY) {
@@ -203,7 +220,7 @@ void worldFindSpawn(World* w, int* outX, int* outZ, int* outFeetY) {
 void worldFree(World* w) {
     for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++)
         chunkFreeMesh(&w->chunks[i]);
-    if (w->blocks) { free(w->blocks); w->blocks = 0; }
+    blockFree(w);
     if (w->dataCol) {
 
         for (int i = 0; i < WORLD_W * WORLD_D; i++)

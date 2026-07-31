@@ -48,6 +48,7 @@ void PathfinderMob::updateAi() {
             float dx = attackTarget->x - x, dz = attackTarget->z - z;
             yRot = atan2f(dx, dz) * 180.0f / PF_PI;
         }
+        applySwimUrge();
         return;
     }
 
@@ -64,6 +65,7 @@ void PathfinderMob::updateAi() {
             xxa = 0; yya = runSpeed; xRot = 0; jumping = false;
             if (horizontalCollision) jumping = true;
             if (!path.isEmpty()) path.destroy();
+            applySwimUrge();
             return;
         }
     }
@@ -82,7 +84,6 @@ void PathfinderMob::updateAi() {
     if (doStroll && noActionTime < TicksPerSecond * 5) findRandomStrollLocation();
 
     int yFloor = Mth::floor(bb.y0 + 0.5f);
-    bool inWater = isInWater(), inLava = isInLava();
     xRot = 0;
     if (path.isEmpty() || sharedRandom.nextInt(100) == 0) {
         Mob::updateAi();
@@ -114,7 +115,7 @@ void PathfinderMob::updateAi() {
     }
 
     if (horizontalCollision && (!isPathFinding() || attackTarget != 0)) jumping = true;
-    if (sharedRandom.nextFloat() < 0.8f && (inWater || inLava)) jumping = true;
+    applySwimUrge();
 }
 
 void PathfinderMob::checkCantSeeTarget(Entity* target, float d) {

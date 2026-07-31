@@ -5,6 +5,7 @@
 #include "world/entity/item_entity.h"
 #include "world/item/item_instance.h"
 #include "world/level/level.h"
+#include "client/renderer/particle.h"
 #include "world/level/world.h"
 extern World g_world;
 #include "world/level/world.h"
@@ -23,6 +24,12 @@ static bool          s_slotUsed[Entity::ENTITY_POOL];
 bool Entity::hasFreeSlot() {
     for (int i = 0; i < ENTITY_POOL; i++) if (!s_slotUsed[i]) return true;
     return false;
+}
+
+int Entity::freeSlots() {
+    int n = 0;
+    for (int i = 0; i < ENTITY_POOL; i++) if (!s_slotUsed[i]) n++;
+    return n;
 }
 
 void* Entity::operator new(unsigned n) {
@@ -45,7 +52,7 @@ void Entity::operator delete(void* p) {
 
 Entity::Entity(Level* level)
 :   x(0), y(0), z(0),
-    xChunk(0), yChunk(0), zChunk(0),
+    xChunk(0), yChunk(0), zChunk(0), nextInChunk(0),
     viewScale(1.0f),
     level(level),
     xo(0), yo(0), zo(0), xd(0), yd(0), zd(0),
@@ -96,8 +103,8 @@ void Entity::resetPos(bool ) {
     xRot = 0;
 }
 
-bool Entity::isInWater() { return level->isInWater(this); }
-bool Entity::isInLava()  { return level->isInLava(this); }
+bool Entity::isInWater() { return level->isInWater(this, bb.grow(0.0f, -0.4f, 0.0f)); }
+bool Entity::isInLava()  { return level->isInLava(bb.grow(-0.1f, -0.4f, -0.1f)); }
 
 bool Entity::isFree(float xa, float ya, float za, float grow) {
     AABB box = bb.grow(grow, grow, grow).cloneMove(xa, ya, za);
@@ -130,28 +137,43 @@ void Entity::move(float xa, float ya, float za) {
         xd = yd = zd = 0.0f;
     }
 
+    // Soul sand: unlike the web's one-shot flag, this re-checks every tick
+    // and only touches horizontal motion -- matches the 0.4x multiplier
+    // applying "at the end of each tick" for as long as the bounding box
+    // keeps overlapping the block, not just on first contact. The 1mm inset
+    // on each side means standing right at the outer edge of a soul sand
+    // block doesn't trigger it.
+    if (level->containsSoulSand(bb.grow(-AABB::EPS, -AABB::EPS, -AABB::EPS))) {
+        xa *= 0.4f;
+        za *= 0.4f;
+    }
+
     float xaOrg = xa, yaOrg = ya, zaOrg = za;
+
+    float xaPre = xa, zaPre = za;
     AABB bbOrg = bb;
     bool sneaking = onGround && isSneaking();
 
     if (sneaking) {
         float d = 0.05f;
-        while (xa != 0 && level->getCubes(this, bb.cloneMove(xa, -1.0f, 0)).empty()) {
+
+        const float E = AABB::EPS;
+        while (xa != 0 && level->getCubes(this, bb.cloneMove(xa, -1.0f, 0).grow(-E, 0, -E)).empty()) {
             if (xa < d && xa >= -d) xa = 0; else if (xa > 0) xa -= d; else xa += d;
             xaOrg = xa;
         }
-        while (za != 0 && level->getCubes(this, bb.cloneMove(0, -1.0f, za)).empty()) {
+        while (za != 0 && level->getCubes(this, bb.cloneMove(0, -1.0f, za).grow(-E, 0, -E)).empty()) {
             if (za < d && za >= -d) za = 0; else if (za > 0) za -= d; else za += d;
             zaOrg = za;
         }
-        while (xa != 0 && za != 0 && level->getCubes(this, bb.cloneMove(xa, -1.0f, za)).empty()) {
+        while (xa != 0 && za != 0 && level->getCubes(this, bb.cloneMove(xa, -1.0f, za).grow(-E, 0, -E)).empty()) {
             if (xa < d && xa >= -d) xa = 0; else if (xa > 0) xa -= d; else xa += d;
             if (za < d && za >= -d) za = 0; else if (za > 0) za -= d; else za += d;
             xaOrg = xa; zaOrg = za;
         }
     }
 
-    std::vector<AABB> aABBs = level->getCubes(this, bb.expand(xa, ya, za));
+    const std::vector<AABB>& aABBs = level->getCubes(this, bb.expand(xa, ya, za));
 
     for (unsigned int i = 0; i < aABBs.size(); i++) ya = aABBs[i].clipYCollide(bb, ya);
     bb.move(0, ya, 0);
@@ -171,14 +193,14 @@ void Entity::move(float xa, float ya, float za) {
         xa = xaOrg; ya = footSize; za = zaOrg;
         AABB normal = bb;
         bb.set(bbOrg);
-        aABBs = level->getCubes(this, bb.expand(xa, ya, za));
-        for (unsigned int i = 0; i < aABBs.size(); i++) ya = aABBs[i].clipYCollide(bb, ya);
+        const std::vector<AABB>& stepBoxes = level->getCubes(this, bb.expand(xa, ya, za));
+        for (unsigned int i = 0; i < stepBoxes.size(); i++) ya = stepBoxes[i].clipYCollide(bb, ya);
         bb.move(0, ya, 0);
         if (!slide && yaOrg != ya) { xa = ya = za = 0; }
-        for (unsigned int i = 0; i < aABBs.size(); i++) xa = aABBs[i].clipXCollide(bb, xa);
+        for (unsigned int i = 0; i < stepBoxes.size(); i++) xa = stepBoxes[i].clipXCollide(bb, xa);
         bb.move(xa, 0, 0);
         if (!slide && xaOrg != xa) { xa = ya = za = 0; }
-        for (unsigned int i = 0; i < aABBs.size(); i++) za = aABBs[i].clipZCollide(bb, za);
+        for (unsigned int i = 0; i < stepBoxes.size(); i++) za = stepBoxes[i].clipZCollide(bb, za);
         bb.move(0, 0, za);
         if (!slide && zaOrg != za) { xa = ya = za = 0; }
         if (xaN * xaN + zaN * zaN >= xa * xa + za * za) {
@@ -198,9 +220,26 @@ void Entity::move(float xa, float ya, float za) {
     collision = horizontalCollision || verticalCollision;
     checkFallDamage(ya, onGround);
 
-    if (xaOrg != xa) xd = 0;
+    if (xaPre != xa) xd = 0;
     if (yaOrg != ya) yd = 0;
-    if (zaOrg != za) zd = 0;
+    if (zaPre != za) zd = 0;
+
+    if (makeStepSound && !sneaking) {
+        float xm = x - xOrigin, zm = z - zOrigin;
+        walkDist += sqrtf(xm * xm + zm * zm) * 0.6f;
+        int xt = Mth::floor(x);
+        int yt = Mth::floor(y - 0.2f - heightOffset);
+        int zt = Mth::floor(z);
+        int t = level->getTile(xt, yt, zt);
+        if (t == 0) {
+            int under = level->getTile(xt, yt - 1, zt);
+            if (isFence((unsigned char)under) || isFenceGate((unsigned char)under)) t = under;
+        }
+        if (walkDist > nextStep && t > 0) {
+            nextStep = ((int)walkDist) + 1;
+            playStepSound(xt, yt, zt, t);
+        }
+    }
 
     int bx0 = Mth::floor(bb.x0), by0 = Mth::floor(bb.y0), bz0 = Mth::floor(bb.z0);
     int bx1 = Mth::floor(bb.x1), by1 = Mth::floor(bb.y1), bz1 = Mth::floor(bb.z1);
@@ -215,6 +254,10 @@ void Entity::move(float xa, float ya, float za) {
 
     ySlideOffset *= 0.4f;
 
+    checkFireAndWaterTiles();
+}
+
+void Entity::checkFireAndWaterTiles() {
     bool water = isInWater();
     if (level->containsFireTile(bb)) {
         burn(1);
@@ -274,6 +317,24 @@ void Entity::interpolateTurn(float xo, float yo) {
     if (xRot > 90) xRot = 90;
 }
 
+void Entity::doWaterSplashEffect() {
+    float speed = sqrtf(xd * xd * 0.2f + yd * yd + zd * zd * 0.2f) * 0.2f;
+    if (speed > 1.0f) speed = 1.0f;
+
+    if (speed < 0.5f) speed = 0.5f;
+    level->playSound(this, "random.splash", speed,
+                     1.0f + (sharedRandom.nextFloat() - sharedRandom.nextFloat()) * 0.4f);
+
+    float yt = floorf(bb.y0);
+    int n = 1 + (int)(bbWidth * 20.0f);
+    for (int i = 0; i < n; i++) {
+        float xo = (sharedRandom.nextFloat() * 2.0f - 1.0f) * bbWidth;
+        float zo = (sharedRandom.nextFloat() * 2.0f - 1.0f) * bbWidth;
+        particlesBubble(x + xo, yt + 1.0f, z + zo,
+                        xd, yd - sharedRandom.nextFloat() * 0.2f, zd);
+    }
+}
+
 void Entity::tick() { baseTick(); }
 
 void Entity::baseTick() {
@@ -283,12 +344,7 @@ void Entity::baseTick() {
     xRotO = xRot; yRotO = yRot;
 
     if (isInWater()) {
-        if (!wasInWater && !firstTick) {
-            float speed = sqrtf(xd * xd * 0.2f + yd * yd + zd * zd * 0.2f) * 0.2f;
-            if (speed > 1) speed = 1;
-            level->playSound(this, "random.splash", speed,
-                             1 + (sharedRandom.nextFloat() - sharedRandom.nextFloat()) * 0.4f);
-        }
+        if (!wasInWater && !firstTick) doWaterSplashEffect();
         fallDistance = 0;
         wasInWater = true;
         onFire = 0;
@@ -326,7 +382,8 @@ void Entity::checkFallDamage(float ya, bool onGround) {
                 int t = level->getTile(xt, yt, zt);
                 if (t > 0) level->handleFallOn(xt, yt, zt, this, fallDistance);
             }
-            causeFallDamage(fallDistance);
+
+            if (!isInWater()) causeFallDamage(fallDistance);
             fallDistance = 0;
         }
     } else {

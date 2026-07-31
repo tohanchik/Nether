@@ -1,5 +1,6 @@
 
 #include "client/player/player.h"
+#include "client/gui/screens/screen.h"
 #include "client/renderer/render.h"
 
 #include "world/level/world.h"
@@ -16,6 +17,8 @@
 #include "world/level/tile/redstone_ore.h"
 #include "world/item/crafting/recipe.h"
 #include "client/gui/hud.h"
+#include "client/gui/inventory_ui.h"
+#include "util/prof.h"
 
 #include <cmath>
 #include <cstdio>
@@ -42,6 +45,7 @@ bool  g_invOpen   = false;
 
 float g_dropCharge = -1.0f;
 int   g_invCursor = 0;
+int   g_invHeaderSel = -1;
 float g_flashSlotStartTime = -1.0f;
 int   g_invFlashCursor = -1;
 int   g_invFlashTicks = 0;
@@ -71,17 +75,13 @@ void playerRespawn() {
     p->deathTime = 0; p->hurtTime = 0; p->invulnerableTime = 0;
     p->onFire = 0;
 
-    if (g_bedSpawnY >= 0 &&
-        worldBlock(&g_world, g_bedSpawnX, g_bedSpawnY, g_bedSpawnZ) == BLOCK_AIR &&
-        worldBlock(&g_world, g_bedSpawnX, g_bedSpawnY + 1, g_bedSpawnZ) == BLOCK_AIR) {
-        p->x = g_bedSpawnX + 0.5f; p->z = g_bedSpawnZ + 0.5f;
-        playerSpawnAt(g_bedSpawnY + PLAYER_EYE);
-        return;
-    }
-    int sx, sz, feetY;
-    worldFindSpawn(&g_world, &sx, &sz, &feetY);
+    g_level.validateSpawn();
+    int sx = p->hasRespawnPosition() ? p->respawnX : g_level.spawnX;
+    int sy = p->hasRespawnPosition() ? p->respawnY : g_level.spawnY;
+    int sz = p->hasRespawnPosition() ? p->respawnZ : g_level.spawnZ;
     p->x = sx + 0.5f; p->z = sz + 0.5f;
-    playerSpawnAt(feetY + PLAYER_EYE);
+    playerSpawnAt(sy + 1.0f);
+    p->resetPos(true);
 }
 
 void quitToMenuNoSave(MenuState& s) {
@@ -91,7 +91,7 @@ void quitToMenuNoSave(MenuState& s) {
     g_craftOpen = false;
     g_armorOpen = false;
     g_furnaceOpen = false;
-    g_chestOpen = false;
+    chestClose();
     g_signEditing = 0;
     g_deadScreen = false;
     g_paused = false;
@@ -99,6 +99,8 @@ void quitToMenuNoSave(MenuState& s) {
     extern MiningState g_mining;
     g_mining.active = false; g_mining.progress = 0.0f;
 
+    extern void skyFreeStars(void);
+    skyFreeStars();
     worldFree(&g_world);
     g_level.removeAllEntities();
     g_level.removeAllTileEntities();
@@ -120,19 +122,33 @@ static void runTicks(MenuState& s, unsigned int btn, unsigned char lx, unsigned 
     g_timerLast = now;
     if (passed < 0.0f) passed = 0.0f;
     if (passed > 1.0f) passed = 1.0f;
+
+    g_gameSeconds += passed;
+    g_gameFrozen = false;
     g_timerPassed += passed * TICKS_PER_SECOND;
     int ticks = (int)g_timerPassed;
     g_timerPassed -= ticks;
     if (ticks > MAX_TICKS_PER_UPDATE) ticks = MAX_TICKS_PER_UPDATE;
     g_timerAlpha = g_timerPassed;
 
+    profBegin(PROF_TICK);
     for (int i = 0; i < ticks; i++) {
+        profBegin(PROF_TPLAYER);
         if (g_level.player) g_level.player->aiStep(btn, lx, ly);
+        profEnd(PROF_TPLAYER);
+        profBegin(PROF_TWORLD);
         if (g_worldBuilt)
             worldTick(&g_world);
+        profEnd(PROF_TWORLD);
+        profBegin(PROF_TENT);
         if (g_worldBuilt) g_level.tickEntities();
+        profEnd(PROF_TENT);
+        profBegin(PROF_TTE);
         if (g_worldBuilt) g_level.tickTileEntities();
+        profEnd(PROF_TTE);
+        profBegin(PROF_TPART);
         if (g_worldBuilt && g_level.player) particlesTick(&g_world, g_level.player->x, g_level.player->y, g_level.player->z);
+        profEnd(PROF_TPART);
 
         if (g_worldBuilt && g_autosave > 0) {
             ++g_autosaveTick;
@@ -146,14 +162,18 @@ static void runTicks(MenuState& s, unsigned int btn, unsigned char lx, unsigned 
             if (g_autosaveTick >= g_autosave) { g_autosaveTick = 0; g_saveRequested = true; }
         }
         if (g_invFlashTicks > 0) g_invFlashTicks--;
+        if (g_useItemDelay > 0) g_useItemDelay--;
         g_cloudTicks++;
     }
+    profEnd(PROF_TICK);
 }
 
 void gameUpdate(MenuState& s, unsigned int pressed, const SceCtrlData& pad) {
 
+    g_gameFrozen = true;
+
     if (g_signEditing) {
-        signHandleInput(s, pressed);
+        signScreen().handleInput(s, pressed, pad.Buttons);
         float now = nowSeconds();
         g_timerLast = now; g_timerPassed = 0.0f; g_timerAlpha = 0.0f;
         return;
@@ -168,68 +188,63 @@ void gameUpdate(MenuState& s, unsigned int pressed, const SceCtrlData& pad) {
     if (g_worldBuilt && g_level.player && g_level.player->health <= 0 && !g_deadScreen)
         deadScreenOpen();
     if (g_deadScreen) {
-        deadHandleInput(s, pressed);
+        deadScreen().handleInput(s, pressed, pad.Buttons);
 
         runTicks(s, 0, 128, 128);
         return;
     }
     if (g_paused) {
-        pauseHandleInput(s, pressed);
+        pauseScreen().handleInput(s, pressed, pad.Buttons);
+        float now = nowSeconds();
+        g_timerLast = now; g_timerPassed = 0.0f; g_timerAlpha = 0.0f;
+        return;
+    }
+
+    if (g_optionsOpen) {
+        optionsScreen().handleInput(s, pressed, pad.Buttons);
         float now = nowSeconds();
         g_timerLast = now; g_timerPassed = 0.0f; g_timerAlpha = 0.0f;
         return;
     }
 
     if (g_worldBuilt && g_level.player && g_level.player->isSleeping()) {
-        inBedHandleInput(s, pressed);
+        inBedScreen().handleInput(s, pressed, pad.Buttons);
         runTicks(s, 0, 128, 128);
         return;
     }
 
     if (g_craftOpen) {
-        craftHandleInput(s, pressed);
+        craftScreen().handleInput(s, pressed, pad.Buttons);
         runTicks(s, 0, 128, 128);
         return;
     }
     if (g_armorOpen) {
-        armorHandleInput(s, pressed);
+        armorScreen().handleInput(s, pressed, pad.Buttons);
         runTicks(s, 0, 128, 128);
         return;
     }
     if (g_furnaceOpen) {
-        furnaceHandleInput(s, pressed, pad.Buttons);
+        furnaceScreen().handleInput(s, pressed, pad.Buttons);
         runTicks(s, 0, 128, 128);
         return;
     }
     if (g_chestOpen) {
-        chestHandleInput(s, pressed, pad.Buttons);
+        chestScreen().handleInput(s, pressed, pad.Buttons);
         runTicks(s, 0, 128, 128);
         return;
     }
 
     if (g_invOpen) {
 
-        if (pressed & PSP_CTRL_LEFT)  { if (g_invCursor > 0) g_invCursor--; }
-        if (pressed & PSP_CTRL_RIGHT) { if (g_invCursor < g_level.player->inventory->gridSize() - 1) g_invCursor++; }
-        if (pressed & PSP_CTRL_UP) { if (g_invCursor >= INV_COLS) g_invCursor -= INV_COLS; }
-        if (pressed & PSP_CTRL_DOWN)  { if (g_invCursor + INV_COLS < g_level.player->inventory->gridSize()) g_invCursor += INV_COLS; }
+        Inventory* inv = g_level.player->inventory;
 
-        if (!g_level.player->inventory->isCreative()) {
-            if (pressed & PSP_CTRL_SQUARE) {
-                g_invOpen = false;
-                craftOpen(Recipe::SIZE_2X2, CRAFT_WORKBENCH);
-                runTicks(s, 0, 128, 128);
-                return;
-            }
-            if (pressed & PSP_CTRL_TRIANGLE) {
-                g_invOpen = false;
-                armorOpen();
-                runTicks(s, 0, 128, 128);
-                return;
-            }
-        }
-
+        int mvx = 0, mvy = 0;
+        if (pressed & PSP_CTRL_LEFT)  mvx = -1;
+        if (pressed & PSP_CTRL_RIGHT) mvx =  1;
+        if (pressed & PSP_CTRL_UP)    mvy = -1;
+        if (pressed & PSP_CTRL_DOWN)  mvy =  1;
         {
+
             int adx = (int)pad.Lx - 128, ady = (int)pad.Ly - 128;
             int aadx = adx < 0 ? -adx : adx, aady = ady < 0 ? -ady : ady;
             int dx = 0, dy = 0;
@@ -237,27 +252,53 @@ void gameUpdate(MenuState& s, unsigned int pressed, const SceCtrlData& pad) {
             else              { if (adx < -50) dx = -1; else if (adx > 50) dx = 1; }
             static float lastMove = 0.0f;
             if (dx || dy) {
+
                 float nowA = nowSeconds();
                 if (nowA - lastMove > 0.14f) {
                     lastMove = nowA;
-                    if (dx < 0 && g_invCursor > 0) g_invCursor--;
-                    if (dx > 0 && g_invCursor < g_level.player->inventory->gridSize() - 1) g_invCursor++;
-                    if (dy < 0 && g_invCursor >= INV_COLS) g_invCursor -= INV_COLS;
-                    if (dy > 0 && g_invCursor + INV_COLS < g_level.player->inventory->gridSize()) g_invCursor += INV_COLS;
+                    if (!mvx) mvx = dx;
+                    if (!mvy) mvy = dy;
                 }
             } else lastMove = 0.0f;
         }
-        if (pressed & PSP_CTRL_CROSS) {
 
-            g_level.player->inventory->pickToHotbar(g_invCursor);
-            soundPlay("random.pop2", 1.0f, 0.3f);
-            g_flashSlotStartTime = nowSeconds();
-            g_invFlashCursor = g_invCursor;
-            g_invFlashTicks = 7;
+        int act = -1;
+        if (g_invHeaderSel >= 0) {
+
+            if (mvx)
+                for (int i = g_invHeaderSel + mvx; i >= 0 && i < INV_BTN_COUNT; i += mvx)
+                    if (invHeaderButton(s, i)) { g_invHeaderSel = i; break; }
+            if (mvy > 0) g_invHeaderSel = -1;
+            if (pressed & PSP_CTRL_CROSS) act = g_invHeaderSel;
+        } else {
+            if (mvx < 0 && g_invCursor > 0) g_invCursor--;
+            if (mvx > 0 && g_invCursor < inv->gridSize() - 1) g_invCursor++;
+            if (mvy < 0) {
+                if (g_invCursor >= INV_COLS) g_invCursor -= INV_COLS;
+                else g_invHeaderSel = INV_BTN_BACK;
+            }
+            if (mvy > 0 && g_invCursor + INV_COLS < inv->gridSize()) g_invCursor += INV_COLS;
+            if (pressed & PSP_CTRL_CROSS) {
+
+                inv->pickToHotbar(g_invCursor);
+                soundPlay("random.pop2", 1.0f, 0.3f);
+                g_flashSlotStartTime = gameSeconds();
+                g_invFlashCursor = g_invCursor;
+                g_invFlashTicks = 7;
+            }
         }
-        if (pressed & PSP_CTRL_CIRCLE) {
+
+        if (pressed & PSP_CTRL_SQUARE)   act = INV_BTN_CRAFT;
+        if (pressed & PSP_CTRL_TRIANGLE) act = INV_BTN_ARMOR;
+        if (pressed & PSP_CTRL_CIRCLE)   act = INV_BTN_BACK;
+        if (act >= 0 && invHeaderButton(s, act)) {
             g_invOpen = false;
-            soundPlay("random.click", 1.0f, 1.0f);
+
+            if (act == INV_BTN_CRAFT)      craftOpen(Recipe::SIZE_2X2, CRAFT_WORKBENCH);
+            else if (act == INV_BTN_ARMOR) armorOpen();
+            else soundPlay("random.click", 1.0f, 1.0f);
+            runTicks(s, 0, 128, 128);
+            return;
         }
 
         runTicks(s, 0, 128, 128);
@@ -284,6 +325,11 @@ void gameUpdate(MenuState& s, unsigned int pressed, const SceCtrlData& pad) {
 
     if (pressed & PSP_CTRL_LEFT)  { if (g_level.player->inventory->selected > 0) g_level.player->inventory->selected--; else g_level.player->inventory->selected = HOTBAR_SLOTS; }
     if (pressed & PSP_CTRL_RIGHT) { if (g_level.player->inventory->selected < HOTBAR_SLOTS) g_level.player->inventory->selected++; else g_level.player->inventory->selected = 0; }
+
+    if ((pressed & PSP_CTRL_UP) && g_level.player->inventory->selected == HOTBAR_SLOTS) {
+        optionsToggleThirdPerson();
+        soundPlay("random.click", 1.0f, 1.0f);
+    }
 
     {
         const float DROP_TAP = 0.22f;
@@ -317,6 +363,7 @@ void gameUpdate(MenuState& s, unsigned int pressed, const SceCtrlData& pad) {
     if ((pressed & PSP_CTRL_LTRIGGER) && g_level.player->inventory->selected == HOTBAR_SLOTS) {
         g_invOpen = true;
         soundPlay("random.click", 1.0f, 1.0f);
+        g_invHeaderSel = -1;
         int tgt = (g_level.player->inventory->selected < HOTBAR_SLOTS) ? g_level.player->inventory->selected : 0;
         g_invCursor = 0;
         ItemInstance* sel = g_level.player->inventory->getLinked(tgt);
@@ -334,7 +381,6 @@ void gameUpdate(MenuState& s, unsigned int pressed, const SceCtrlData& pad) {
 
 void playerSpawnEnsure() {
 
-    g_bedSpawnY = -1;
     if (!g_level.player) {
         g_level.player = new LocalPlayer(&g_level);
         g_level.player->x = WORLD_W * 0.5f;
@@ -354,6 +400,9 @@ void playerSpawnAt(float eyeY) {
     p->xd = p->yd = p->zd = 0.0f;
     p->onGround = true;
     p->flying = false;
+
+    p->fallDistance = 0.0f;
+    p->onFire = 0;
     p->xo = p->xOld = p->x; p->yo = p->yOld = p->y; p->zo = p->zOld = p->z;
     p->yRotO = p->yRot; p->xRotO = p->xRot;
 }

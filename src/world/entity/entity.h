@@ -24,6 +24,7 @@ public:
     static const int ENTITY_POOL = 96;
     static const unsigned ENTITY_SLOT = 2560;
     static bool  hasFreeSlot();
+    static int   freeSlots();
     static void* operator new(unsigned n);
     static void  operator delete(void* p);
 
@@ -49,6 +50,8 @@ public:
 
     virtual void tick();
     virtual void baseTick();
+
+    virtual void doWaterSplashEffect();
 
     virtual bool intersects(float x0, float y0, float z0, float x1, float y1, float z1);
     virtual bool isFree(float xa, float ya, float za, float grow);
@@ -113,11 +116,14 @@ public:
     virtual int  getAuxData();
     virtual bool isBaby() { return false; }
 
+    virtual void resetPos(bool clearMore);
+
 protected:
     virtual void setRot(float yRot, float xRot);
     virtual void setSize(float w, float h);
-    virtual void resetPos(bool clearMore);
     virtual void outOfWorld();
+
+    void checkFireAndWaterTiles();
 
     virtual void checkFallDamage(float ya, bool onGround);
     virtual void causeFallDamage(float fallDamage2);
@@ -133,7 +139,9 @@ protected:
 
 public:
     float x, y, z;
+
     int xChunk, yChunk, zChunk;
+    Entity* nextInChunk;
     int entityId;
     float viewScale;
 

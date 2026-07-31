@@ -19,4 +19,10 @@ void requestDimensionTravel(int targetDim);
 // Returns false only on allocation failure.
 bool performDimensionTravel(World* w, int targetDim);
 
+// Convenience helpers for code that only cares about "which dimension is the
+// player in / what's the other one", without needing to reach into World
+// directly -- mainly used by NetherPortalTile, which only sees a World*.
+int activeDimension();
+int otherDimension(int dim);
+
 #endif

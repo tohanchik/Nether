@@ -5,12 +5,14 @@
 #include "world/level/tile/tile.h"
 
 struct World;
+class Entity;
 
 class NetherPortalTile : public Tile {
 public:
-    explicit NetherPortalTile(unsigned char id_) : Tile(id_) {}
+    explicit NetherPortalTile(unsigned char id_) : Tile(id_) { randomTicks = true; }
 
     void entityInside(World* w, int x, int y, int z, Entity* e);
+    void randomTick(World* w, int x, int y, int z);
     bool mayPlace(World* w, int x, int y, int z, int face);
     bool mayPlace(World* w, int x, int y, int z);
     Drop getResource(int data);
@@ -30,5 +32,10 @@ bool findNearestPortal(World* w, int x, int y, int z, int radius, int* outX, int
 // block the player should be placed on/in. Returns false if no reasonable spot
 // could be found.
 bool buildPortalNear(World* w, int x, int y, int z, int* outX, int* outY, int* outZ);
+
+// Re-checks the obsidian frame around a lit portal block; if the frame has been
+// broken (an obsidian block removed), extinguishes every portal block that was
+// part of it. Called lazily from randomTick rather than every game tick.
+void checkPortalFrameIntegrity(World* w, int x, int y, int z);
 
 #endif

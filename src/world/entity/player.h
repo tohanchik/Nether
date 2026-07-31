@@ -12,6 +12,11 @@ public:
     Player(Level* level);
     virtual ~Player();
 
+    virtual float getHeadHeight() { return 0.12f; }
+
+    void drop(ItemInstance* item);
+    void drop(ItemInstance* item, bool randomly);
+
     Inventory* inventory;
 
     static const int NUM_ARMOR = 4;
@@ -34,20 +39,26 @@ public:
     int getScore() const { return score; }
     virtual void awardKillScore(Entity* victim, int amount) { score += amount; }
 
-    // Nether portal state: inPortalTicks counts consecutive ticks spent standing
-    // in a portal block (teleport triggers once it crosses a threshold);
-    // portalCooldownTicks blocks re-triggering right after a teleport so the
-    // player doesn't bounce straight back through the portal they arrived at.
-    int inPortalTicks;
-    int portalCooldownTicks;
-    long lastPortalTouchTick;
-
     enum { BED_OK = 0, BED_NOT_POSSIBLE_HERE = 1, BED_NOT_POSSIBLE_NOW = 2,
            BED_TOO_FAR_AWAY = 3, BED_OTHER_PROBLEM = 4, BED_NOT_SAFE = 5 };
     static const int SLEEP_DURATION = 100;
     bool  sleeping;
     short sleepCounter;
     int   bedX, bedY, bedZ;
+
+    int   respawnX, respawnY, respawnZ;
+    bool hasRespawnPosition() const { return respawnY >= 0; }
+    void setRespawnPosition(int x, int y, int z) { respawnX = x; respawnY = y; respawnZ = z; }
+
+    // Nether portal state: inPortalTicks counts consecutive ticks spent standing
+    // in a portal block, needed to trigger travel; lastPortalTouchTick lets the
+    // count reset if contact lapses instead of accumulating stale ticks across
+    // separate visits; portalCooldownTicks blocks re-triggering right after a
+    // teleport so the player doesn't immediately bounce back through the portal
+    // they just stepped out of.
+    int  inPortalTicks;
+    int  portalCooldownTicks;
+    long lastPortalTouchTick;
 
     bool isSleeping() const { return sleeping; }
     bool isSleepingLongEnough() const { return sleeping && sleepCounter >= SLEEP_DURATION; }
@@ -68,7 +79,5 @@ protected:
 struct World;
 extern const int BED_HEAD_OFF[4][2];
 bool bedFindStandUpPosition(World* w, int x, int y, int z, int dir, int* ox, int* oy, int* oz);
-
-extern int g_bedSpawnX, g_bedSpawnY, g_bedSpawnZ;
 
 #endif

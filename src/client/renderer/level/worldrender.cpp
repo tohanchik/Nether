@@ -2,6 +2,8 @@
 #include "world/level/world.h"
 
 #include "gpu/texture.h"
+#include "util/prof.h"
+#include "platform/time.h"
 
 #include <stdlib.h>
 #include <malloc.h>
@@ -18,6 +20,7 @@ static inline void streamFreeSection(ChunkSection* s) {
     if (s->leaves) { free(s->leaves); s->leaves = 0; }
     if (s->noMip)  { free(s->noMip);  s->noMip = 0; }
     s->vertexCount = s->waterCount = s->leavesCount = s->noMipCount = 0;
+    s->noMipLavaStart = 0;
     s->dirty = true;
 }
 
@@ -31,7 +34,6 @@ static int cmpOpaqueAsc(const void* a, const void* b) {
 extern float g_camX, g_camY, g_camZ;
 
 volatile int g_meshOOM = 0;
-int g_oomCount = 0;
 
 float g_viewDistEff = 0.0f;
 static float s_lastSlider = 0.0f;
@@ -47,9 +49,6 @@ float worldViewDistEffective(float slider) {
     }
     return g_viewDistEff;
 }
-int g_residentSections = 0;
-
-int g_visibleSections = 0;
 
 static const float MIP_CRISP_RADIUS     = 16.0f;
 static const float MIP_BLOCKS_PER_LEVEL = 16.0f;
@@ -57,20 +56,38 @@ static const float MIP_BLOCKS_PER_LEVEL = 16.0f;
 static int s_terrainMipCount = 0;
 
 float g_fogCullDist = 0.0f;
+
+bool g_eyeInLava = false;
 static inline float drawCull(float viewDist) {
     return (g_fogCullDist > 0.0f && g_fogCullDist < viewDist) ? g_fogCullDist : viewDist;
+}
+
+bool worldColumnDrawn(const World* w, float x, float z) {
+    int cx = (int)(x) / CHUNK_SX, cz = (int)(z) / CHUNK_SZ;
+    if (x < 0 || z < 0 || cx < 0 || cx >= WORLD_CHUNKS_X || cz < 0 || cz >= WORLD_CHUNKS_Z)
+        return false;
+    return w->chunks[cz * WORLD_CHUNKS_X + cx].drawn;
 }
 
 void worldRebuildStep(const World* cw, float camX, float camY, float camZ, float viewDist) {
     World* w = (World*)cw;
 
+    profBegin(PROF_LIGHT);
     worldUpdateLights(w);
-    worldDrainPlayerEdits(w, 6);
+    profEnd(PROF_LIGHT);
+    profBegin(PROF_REBUILD);
+
+    static const int MAX_HELD_FRAMES = 12;
+    static int s_heldFrames = 0;
+    bool lightSettling = !w->lightQueue.empty() && s_heldFrames < MAX_HELD_FRAMES;
+    s_heldFrames = lightSettling ? s_heldFrames + 1 : 0;
+
+    if (!lightSettling)
+        worldDrainPlayerEdits(w, 6);
 
     lightCompactStep(w);
 
-    extern int g_diagMode;
-    if (g_diagMode == 3) {
+    if (lightSettling) {
 
     } else {
 
@@ -78,6 +95,7 @@ void worldRebuildStep(const World* cw, float camX, float camY, float camZ, float
     static const unsigned int TIME_BUDGET_US = 2000;
     float buildD2 = viewDist * viewDist;
 
+    profBegin(PROF_RSCAN);
     struct Cand { ChunkMesh* c; int si; float d; } cand[MAX_CAND];
     int nc = 0; float worst = 1e30f;
     for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++) {
@@ -103,20 +121,25 @@ void worldRebuildStep(const World* cw, float camX, float camY, float camZ, float
             }
         }
     }
+    profEnd(PROF_RSCAN);
+    profBegin(PROF_RBUILD);
     unsigned int tStart = sceKernelGetSystemTimeLow();
+    int built = 0;
     for (int k = 0; k < nc; k++) {
         chunkBuildSection(cand[k].c, w, cand[k].si);
+        built++;
         if (sceKernelGetSystemTimeLow() - tStart >= TIME_BUDGET_US) break;
     }
+    profAdd(PROFC_SECTIONS, built);
+    profEnd(PROF_RBUILD);
     }
-
+    profEnd(PROF_REBUILD);
 }
 
 void worldDraw(const World* cw, float camX, float camY, float camZ, float viewDist, const Texture* terrain) {
     World* w = (World*)cw;
 
     if (g_meshOOM) {
-        g_oomCount++;
         g_meshOOM = 0;
         if (++s_oomFrames >= OOM_FRAMES_BEFORE_BACKOFF) {
             s_oomFrames = 0;
@@ -128,7 +151,9 @@ void worldDraw(const World* cw, float camX, float camY, float camZ, float viewDi
         s_oomFrames--;
     }
 
-    worldRebuildStep(w, camX, camY, camZ, viewDist);
+    if (!gameFrozen()) worldRebuildStep(w, camX, camY, camZ, viewDist);
+
+    profBegin(PROF_CULL);
 
     float keepD2 = (viewDist + 32.0f) * (viewDist + 32.0f);
     for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++) {
@@ -143,63 +168,18 @@ void worldDraw(const World* cw, float camX, float camY, float camZ, float viewDi
 
     float maxD2 = drawCull(viewDist) * drawCull(viewDist);
 
-    int resident = 0, vis = 0;
     for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++) {
         ChunkMesh* c = &w->chunks[i];
         float dx = c->cx - camX, dz = c->cz - camZ;
         bool off = (dx * dx + dz * dz > maxD2 || !columnVisible(c));
+
+        c->drawn = (dx * dx + dz * dz <= maxD2);
         for (int si = 0; si < N_SECTIONS; si++) {
             ChunkSection* s = &c->sec[si];
-            if (s->mesh || s->water || s->leaves || s->noMip) resident++;
             s->visible = off ? false : sectionVisible(c, s);
-            if (s->visible) vis++;
         }
     }
-    g_residentSections = resident;
-    g_visibleSections = vis;
-
-    for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++)
-        for (int si = 0; si < N_SECTIONS; si++) w->chunks[i].sec[si].reachable = false;
-
-    int ccx = (int)floorf(camX / (float)CHUNK_SX); ccx = ccx < 0 ? 0 : (ccx >= WORLD_CHUNKS_X ? WORLD_CHUNKS_X - 1 : ccx);
-    int ccz = (int)floorf(camZ / (float)CHUNK_SZ); ccz = ccz < 0 ? 0 : (ccz >= WORLD_CHUNKS_Z ? WORLD_CHUNKS_Z - 1 : ccz);
-    int csi = (int)floorf(camY / (float)SECTION_SY); csi = csi < 0 ? 0 : (csi >= N_SECTIONS ? N_SECTIONS - 1 : csi);
-
-    struct VisNode { unsigned char col, si, entered, dirs; };
-    static VisNode bfs[WORLD_CHUNKS_X * WORLD_CHUNKS_Z * N_SECTIONS];
-    int qt = 0, qh = 0;
-    int startCol = ccz * WORLD_CHUNKS_X + ccx;
-    w->chunks[startCol].sec[csi].reachable = true;
-    bfs[qt++] = { (unsigned char)startCol, (unsigned char)csi, 6, 0 };
-
-    while (qh < qt) {
-        VisNode n = bfs[qh++];
-        int ncx = n.col % WORLD_CHUNKS_X, ncz = n.col / WORLD_CHUNKS_X;
-        ChunkSection* cs = &w->chunks[n.col].sec[n.si];
-        for (int d = 0; d < 6; d++) {
-            if (n.entered != 6 && !(cs->vis[n.entered] & (1 << d))) continue;
-            if (n.dirs & (1 << (d ^ 1))) continue;
-            int tcx = ncx, tcz = ncz, tsi = n.si;
-            if (d == 0) tcx--; else if (d == 1) tcx++;
-            else if (d == 2) tsi--; else if (d == 3) tsi++;
-            else if (d == 4) tcz--; else tcz++;
-            if (tcx < 0 || tcx >= WORLD_CHUNKS_X || tcz < 0 || tcz >= WORLD_CHUNKS_Z) continue;
-            if (tsi < 0 || tsi >= N_SECTIONS) continue;
-            int tcol = tcz * WORLD_CHUNKS_X + tcx;
-            ChunkMesh* tc = &w->chunks[tcol];
-            float dx = tc->cx - camX, dz = tc->cz - camZ;
-            if (dx * dx + dz * dz > maxD2) continue;
-            ChunkSection* ts = &tc->sec[tsi];
-            if (ts->reachable) continue;
-            ts->reachable = true;
-            bfs[qt++] = { (unsigned char)tcol, (unsigned char)tsi,
-                          (unsigned char)(d ^ 1), (unsigned char)(n.dirs | (1 << d)) };
-        }
-    }
-
-    for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++)
-        for (int si = 0; si < N_SECTIONS; si++)
-            if (!w->chunks[i].sec[si].reachable) w->chunks[i].sec[si].visible = false;
+    profEnd(PROF_CULL);
 
     int nOpaque = 0;
     for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++) {
@@ -234,7 +214,7 @@ void worldDraw(const World* cw, float camX, float camY, float camZ, float viewDi
         }
         chunkDrawSection(g_opaqueList[i].s);
     }
-    if (distMip) sceGuTexLevelMode(GU_TEXTURE_AUTO, 0.0f);
+    if (distMip) textureMipAuto();
     sceGuEnable(GU_ALPHA_TEST);
 
     if (terrain) {
@@ -260,10 +240,25 @@ void worldDraw(const World* cw, float camX, float camY, float camZ, float viewDi
                     if (lvl < 0.0f) lvl = 0.0f; else if (lvl > maxLvl) lvl = maxLvl;
                     sceGuTexLevelMode(GU_TEXTURE_CONST, lvl);
                 }
-                chunkDrawNoMipSection(s);
+                chunkDrawNoMipSection(s, g_eyeInLava ? NOMIP_NO_LAVA : NOMIP_ALL);
             }
         }
-        if (distMip) sceGuTexLevelMode(GU_TEXTURE_AUTO, 0.0f);
+
+        if (g_eyeInLava) {
+
+            if (distMip) sceGuTexLevelMode(GU_TEXTURE_CONST, 0.0f);
+            sceGuFrontFace(GU_CW);
+            for (int i = 0; i < WORLD_CHUNKS_X * WORLD_CHUNKS_Z; i++) {
+                const ChunkMesh* c = &w->chunks[i];
+                for (int si = 0; si < N_SECTIONS; si++) {
+                    const ChunkSection* s = &c->sec[si];
+                    if (s->noMipCount == 0 || !s->visible) continue;
+                    chunkDrawNoMipSection(s, NOMIP_LAVA);
+                }
+            }
+            sceGuFrontFace(GU_CCW);
+        }
+        if (distMip) textureMipAuto();
         if (any) {
             extern int g_noMipmap;
             if (g_noMipmap) textureBindNoMip(terrain);
@@ -307,7 +302,7 @@ void worldDraw(const World* cw, float camX, float camY, float camZ, float viewDi
 
     if (distMip) {
         sceGuTexFilter(GU_NEAREST_MIPMAP_LINEAR, GU_NEAREST);
-        sceGuTexLevelMode(GU_TEXTURE_AUTO, 0.0f);
+        textureMipAuto();
     }
 }
 
@@ -352,5 +347,5 @@ void worldDrawWater(const World* w, float camX, float camY, float camZ, float vi
         }
         chunkDrawWaterSection(g_waterList[i].s);
     }
-    if (distMip) sceGuTexLevelMode(GU_TEXTURE_AUTO, 0.0f);
+    if (distMip) textureMipAuto();
 }

@@ -23,7 +23,6 @@ public:
     int   dmgSpill;
     float hurtDir;
     int   noActionTime;
-    int   airSupply;
 
     float yBodyRot, yBodyRotO;
     float walkAnimSpeed, walkAnimSpeedO;
@@ -57,6 +56,8 @@ public:
     virtual void baseTick();
     virtual void aiStep();
     virtual void updateAi();
+
+    void applySwimUrge();
     void updateWalkAnim();
     virtual void jumpFromGround();
     virtual float getWalkingSpeedModifier() { return 1.0f; }
@@ -76,6 +77,10 @@ public:
     virtual void animateHurt();
     virtual bool isAlive();
 
+    virtual bool canSpawn();
+
+    virtual float getHeadHeight() { return bbHeight * 0.85f; }
+
     virtual const char* getHurtSound()  { return "random.hurt"; }
     virtual const char* getDeathSound() { return "random.hurt"; }
     virtual const char* getAmbientSound() { return 0; }
@@ -87,8 +92,6 @@ public:
     int  ambientSoundTime;
 
     virtual void travel(float xs, float yf);
-
-    virtual void move(float xa, float ya, float za);
 
     virtual void causeFallDamage(float dist);
 
