@@ -34,7 +34,9 @@ jobs:
           # (e.g. Minecraft-PE-PSP-1.0.1/) around the actual project. Either
           # way, find the directory that actually has the Makefile in it and
           # treat that as the project root for every step from here on.
-          PROJECT_DIR=$(find src_extracted -maxdepth 3 -name Makefile -printf '%h\n' | head -n1)
+          # (BusyBox find on this Alpine-based image has no -printf, so use
+          # -exec dirname instead.)
+          PROJECT_DIR=$(find src_extracted -maxdepth 3 -name Makefile -exec dirname {} \; | head -n1)
           if [ -z "$PROJECT_DIR" ]; then
             echo "Could not find a Makefile anywhere inside the zip"; exit 1
           fi
