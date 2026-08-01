@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ 'Forgot-to-add-a-call-fix' ]
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
